@@ -41,6 +41,11 @@ class HoldBody(BaseModel):
     hold: bool
 
 
+class RejectMediaBody(BaseModel):
+    reject: bool
+    once: bool = Field(default=False, description="只拒绝下一次媒体变更")
+
+
 @app.get("/api/state")
 async def get_state():
     return engine.snapshot()
@@ -62,6 +67,27 @@ async def advance(body: AdvanceBody):
 @app.post("/api/hold")
 async def hold(body: HoldBody):
     return await engine.set_hold(body.hold)
+
+
+@app.post("/api/media/hold")
+async def media_hold():
+    try:
+        return await engine.request_hold()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/media/resume")
+async def media_resume():
+    try:
+        return await engine.request_resume()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/reject-media")
+async def reject_media(body: RejectMediaBody):
+    return await engine.set_reject_media(body.reject, body.once)
 
 
 @app.post("/api/release-parked")

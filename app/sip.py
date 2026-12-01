@@ -21,7 +21,20 @@ SDP_TEMPLATE = (
     "t=0 0\r\n"
     "m=audio 8000 RTP/AVP 0\r\n"
     "a=rtpmap:0 PCMU/8000\r\n"
+    "a={direction}\r\n"
 )
+
+# 演练只用两种媒体方向：正常双向、保持（inactive）
+DIRECTIONS = ("sendrecv", "sendonly", "recvonly", "inactive")
+
+
+def parse_sdp_direction(body: str) -> str:
+    """从 SDP 正文取方向属性；缺省按 sendrecv 处理。"""
+    for line in body.replace("\r\n", "\n").split("\n"):
+        line = line.strip()
+        if line.startswith("a=") and line[2:] in DIRECTIONS:
+            return line[2:]
+    return "sendrecv"
 
 
 @dataclass
@@ -154,6 +167,7 @@ def build_request(
     contact: str = "",
     session_expires: int | None = None,
     sdp_owner: str = "",
+    sdp_direction: str = "sendrecv",
 ) -> bytes:
     to_header = to_uri + (f";tag={to_tag}" if to_tag else "")
     headers = {
@@ -174,7 +188,8 @@ def build_request(
         headers["Min-SE"] = "90"
         headers["Content-Type"] = "application/sdp"
         headers["Allow"] = "INVITE, ACK, BYE, CANCEL, OPTIONS"
-        body = SDP_TEMPLATE.format(tag=sdp_owner or from_tag, host=via_host)
+        body = SDP_TEMPLATE.format(
+            tag=sdp_owner or from_tag, host=via_host, direction=sdp_direction)
     return _serialize(f"{method} {ruri} SIP/2.0", headers, body)
 
 
@@ -187,6 +202,7 @@ def build_response(
     session_expires: int | None = None,
     sdp_owner: str = "",
     sdp_host: str = "",
+    sdp_direction: str = "sendrecv",
     include_to_tag: bool = True,
 ) -> bytes:
     to_header = req.headers.get("To", "")
@@ -206,5 +222,7 @@ def build_response(
         if session_expires is not None:
             headers["Session-Expires"] = f"{session_expires};refresher=uac"
         headers["Content-Type"] = "application/sdp"
-        body = SDP_TEMPLATE.format(tag=sdp_owner or "peer", host=sdp_host or "127.0.0.1")
+        body = SDP_TEMPLATE.format(
+            tag=sdp_owner or "peer", host=sdp_host or "127.0.0.1",
+            direction=sdp_direction)
     return _serialize(f"SIP/2.0 {status} {reason}", headers, body)

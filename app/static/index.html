@@ -101,7 +101,7 @@
 <body>
 <header>
   <h1>SIP 会话计时器演练</h1>
-  <span class="sub">值班分机 1000 ⇄ 对端 2000 · 两个本地 UDP 端点实发信令 · Session-Expires 固定 90s · 过半（45s）re-INVITE</span>
+  <span class="sub">值班分机 1000 ⇄ 对端 2000 · 两个本地 UDP 端点实发信令 · Session-Expires 固定 90s · 过半（45s）re-INVITE · 保持/恢复搭刷新协商</span>
 </header>
 
 <div class="layout">
@@ -134,18 +134,47 @@
     </div>
 
     <div class="panel">
-      <h2>对端刷新答复控制</h2>
+      <h2>媒体方向（保持 / 恢复）</h2>
+      <div class="row">
+        <button class="warn" id="btnHold">保持（inactive）</button>
+        <button class="primary" id="btnResume">恢复（sendrecv）</button>
+      </div>
+      <div class="kv" style="margin-top:10px">
+        <span class="k">已确认方向</span><span class="v" id="mediaConfirmed">—</span>
+        <span class="k">待确认方向</span><span class="v" id="mediaPending">—</span>
+        <span class="k">在途 INVITE</span><span class="v" id="mediaOffer">—</span>
+      </div>
+      <div id="mediaReject" class="small"></div>
+      <div class="small" style="margin-top:8px">
+        选择保持/恢复不会立即发 INVITE：变更方向搭在<b>下一轮过半刷新</b>的同一笔
+        re-INVITE 上（仍带 Session-Expires），收到对应的成功答复后才切换。
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>对端行为控制</h2>
+      <label>最终答复</label>
       <div class="toggle">
         <input type="checkbox" id="holdChk">
-        <label for="holdChk" style="margin:0">暂扣对端的刷新 200 OK（初始 INVITE 应答不受影响）</label>
+        <label for="holdChk" style="margin:0">暂扣对端的最终答复（初始 INVITE 应答不受影响）</label>
       </div>
       <div class="row" style="margin-top:10px">
         <button class="warn" id="btnRelease">放行暂扣答复 <span class="pill" id="parkedN">0</span></button>
         <button id="btnResend">重发上一条答复</button>
       </div>
+      <label style="margin-top:12px">媒体协商</label>
+      <div class="toggle">
+        <input type="checkbox" id="rejectChk">
+        <label for="rejectChk" style="margin:0">用 488 拒绝媒体变更（inactive/sendrecv 切换）</label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="btnRejectOnce">仅拒下一次媒体变更</button>
+      </div>
       <div class="small" style="margin-top:8px">
         重发 = 对端把同一条 200 OK 再发一遍；重复答复不会延长会话。
+        488 拒绝后原方向保留，若本轮尚未续期会自动补发一笔不改方向的刷新。
       </div>
+      <div id="parkedBox" class="small" style="margin-top:8px"></div>
     </div>
 
     <div class="panel">
@@ -213,6 +242,35 @@ function esc(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 }
 
+function dirLabel(d) {
+  if (!d) return "—";
+  return ({
+    inactive: "保持 inactive",
+    sendrecv: "通话 sendrecv",
+    sendonly: "sendonly",
+    recvonly: "recvonly",
+  })[d] || d;
+}
+
+function renderMedia(call) {
+  $("mediaConfirmed").innerHTML = call
+    ? `<span class="ok">${esc(dirLabel(call.media_confirmed))}</span>`
+    : "—";
+  if (call && call.media_pending) {
+    $("mediaPending").innerHTML =
+      `<span class="warn2">${esc(dirLabel(call.media_pending))}（等下一轮刷新）</span>`;
+  } else {
+    $("mediaPending").textContent = "—";
+  }
+  $("mediaOffer").textContent = call && call.media_offer_cseq
+    ? "CSeq " + call.media_offer_cseq + "（等最终答复）" : "—";
+  const rj = call && call.last_media_reject;
+  $("mediaReject").innerHTML = rj
+    ? `<div class="err" style="margin-top:6px">上次媒体变更被拒：CSeq ${rj.cseq} →
+       ${esc(dirLabel(rj.requested))}，对端 ${rj.status}，t=${fmt(rj.at)}</div>`
+    : "";
+}
+
 function renderCall(call) {
   if (!call) {
     return '<div class="small">无通话</div>';
@@ -222,9 +280,13 @@ function renderCall(call) {
   }
   const pct = Math.max(0, Math.min(100, (call.remaining / 90) * 100));
   const rows = call.refreshes.map((r) => {
-    const cls = r.answered ? "ok" : "warn2";
-    const st = r.answered ? "已答复(已重置计时)" : "等待 200 OK";
-    return `<tr><td>CSeq ${r.cseq}</td><td>发出 t=${fmt(r.sent_at)}</td><td class="${cls}">${st}</td></tr>`;
+    let cls = "warn2", st = "等待最终答复";
+    if (r.answered) { cls = "ok"; st = "200 OK（已重置计时）"; }
+    else if (r.rejected) { cls = "err"; st = r.status + " 拒绝（未续期）"; }
+    const media = r.media ? `<span class="pill">媒体 ${esc(dirLabel(r.direction))}</span>` : "";
+    const retry = r.retry ? `<span class="pill">补发刷新</span>` : "";
+    return `<tr><td>CSeq ${r.cseq}</td><td>发出 t=${fmt(r.sent_at)}</td>
+      <td class="${cls}">${st} ${media} ${retry}</td></tr>`;
   }).join("");
   return `
     <div class="kv">
@@ -233,9 +295,13 @@ function renderCall(call) {
       <span class="k">下次刷新</span><span class="v">t=${fmt(call.next_refresh_at)}</span>
       <span class="k">到期时刻</span><span class="v err">t=${fmt(call.deadline)}</span>
       <span class="k">剩余时长</span><span class="v ok">${fmt(call.remaining)}</span>
+      <span class="k">媒体方向</span><span class="v">
+        ${esc(dirLabel(call.media_confirmed))}
+        ${call.media_pending ? `<span class="warn2">→ ${esc(dirLabel(call.media_pending))} 待确认</span>` : ""}
+      </span>
     </div>
     <div class="bar"><div style="width:${pct}%"></div></div>
-    <table><thead><tr><th>刷新</th><th>发出</th><th>状态</th></tr></thead><tbody>${rows || "<tr><td colspan=3 class=small>尚无刷新</td></tr>"}</tbody></table>
+    <table><thead><tr><th>刷新</th><th>发出</th><th>状态 / 媒体</th></tr></thead><tbody>${rows || "<tr><td colspan=3 class=small>尚无刷新</td></tr>"}</tbody></table>
   `;
 }
 
@@ -244,9 +310,15 @@ function render(s) {
   const badge = $("extState");
   badge.textContent = s.ext_state;
   badge.className = "badge " + s.ext_state;
-  $("holdState").textContent = s.hold_peer_answers ? "开（刷新答复将被暂扣）" : "关";
+  $("holdState").textContent = s.hold_peer_answers ? "开（最终答复将被暂扣）" : "关";
   $("holdChk").checked = s.hold_peer_answers;
+  $("rejectChk").checked = s.reject_media_offer;
   $("parkedN").textContent = s.parked_count;
+  $("parkedBox").innerHTML = s.parked_count
+    ? s.parked.map((p) => `<div class="warn2">暂扣中：CSeq ${p.cseq} · ${p.status} ·
+        ${esc(dirLabel(p.direction))}</div>`).join("")
+    : "";
+  renderMedia(s.call);
   $("callBox").innerHTML = renderCall(s.call);
   $("endedBox").innerHTML = (s.ended_calls || []).map((c) =>
     `<div class="small err" style="margin-top:6px">已结束通话 ${esc(c.call_id.slice(0, 18))}…（${esc(c.end_reason)}，t=${fmt(c.ended_at)}）</div>`
@@ -271,6 +343,12 @@ $("btnAdv").onclick = () =>
 document.querySelectorAll("button[data-sec]").forEach((b) =>
   (b.onclick = () => api("/api/advance", { seconds: parseFloat(b.dataset.sec) })));
 $("holdChk").onchange = (e) => api("/api/hold", { hold: e.target.checked });
+$("rejectChk").onchange = (e) =>
+  api("/api/reject-media", { reject: e.target.checked, once: false });
+$("btnRejectOnce").onclick = () =>
+  api("/api/reject-media", { reject: true, once: true });
+$("btnHold").onclick = () => api("/api/media/hold");
+$("btnResume").onclick = () => api("/api/media/resume");
 $("btnRelease").onclick = () => api("/api/release-parked");
 $("btnResend").onclick = () => api("/api/resend");
 $("btnReset").onclick = () => api("/api/reset");

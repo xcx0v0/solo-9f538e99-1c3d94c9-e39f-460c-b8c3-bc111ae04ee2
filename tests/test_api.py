@@ -98,3 +98,53 @@ async def test_full_drill_flow_via_api(client):
     r = await c.post("/api/reset", json={})
     assert r.json()["clock"] == 0
     assert r.json()["ext_state"] == "idle"
+
+
+async def test_media_hold_resume_via_api(client):
+    c = client
+    await c.post("/api/dial", json={})
+
+    # 保持请求只排队，不立刻发 INVITE
+    r = await c.post("/api/media/hold", json={})
+    assert r.status_code == 200
+    snap = r.json()
+    assert snap["call"]["media_pending"] == "inactive"
+    assert snap["call"]["media_confirmed"] == "sendrecv"
+
+    # 过半刷新时一并协商
+    snap = (await c.post("/api/advance", json={"seconds": REFRESH_INTERVAL})).json()
+    assert snap["call"]["media_confirmed"] == "inactive"
+    assert snap["call"]["media_pending"] is None
+    assert snap["call"]["deadline"] == 135
+    offer = next(r for r in snap["call"]["refreshes"] if r["media"])
+    assert offer["direction"] == "inactive" and offer["answered"] is True
+
+    # 恢复也走刷新
+    snap = (await c.post("/api/media/resume", json={})).json()
+    assert snap["call"]["media_pending"] == "sendrecv"
+    snap = (await c.post("/api/advance", json={"seconds": REFRESH_INTERVAL})).json()
+    assert snap["call"]["media_confirmed"] == "sendrecv"
+
+    # 无通话时请求协商 → 409
+    await c.post("/api/hold", json={"hold": True})           # 之后刷新不再续期
+    r = await c.post("/api/advance", json={"seconds": 200})  # 到期释放
+    assert r.json()["ext_state"] == "idle"
+    r = await c.post("/api/media/hold", json={})
+    assert r.status_code == 409
+
+
+async def test_reject_media_via_api(client):
+    c = client
+    await c.post("/api/dial", json={})
+    r = await c.post("/api/reject-media", json={"reject": True, "once": False})
+    assert r.json()["reject_media_offer"] is True
+
+    await c.post("/api/media/hold", json={})
+    snap = (await c.post("/api/advance", json={"seconds": REFRESH_INTERVAL})).json()
+    call = snap["call"]
+    assert call["media_confirmed"] == "sendrecv"
+    assert call["media_pending"] == "inactive"
+    assert call["last_media_reject"]["status"] == 488
+    assert any(r["rejected"] and r["status"] == 488 for r in call["refreshes"])
+    assert any(r["retry"] and r["answered"] for r in call["refreshes"])
+    assert any("488" in e["summary"] for e in snap["logs"])
