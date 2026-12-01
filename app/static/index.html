@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SIP 会话计时器演练 · 值班分机 1000</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --panel2: #273449;
+    --text: #e2e8f0; --muted: #94a3b8; --line: #334155;
+    --blue: #38bdf8; --green: #4ade80; --amber: #fbbf24;
+    --red: #f87171; --purple: #c084fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 14px;
+  }
+  header {
+    padding: 14px 22px; background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .layout {
+    display: grid; grid-template-columns: 360px 1fr; gap: 14px;
+    padding: 14px; max-width: 1500px; margin: 0 auto;
+  }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px; margin-bottom: 14px;
+  }
+  .panel h2 {
+    font-size: 13px; margin: 0 0 10px; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .08em;
+  }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input[type=text], input[type=number] {
+    width: 100%; padding: 8px 10px; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  button {
+    border: 1px solid var(--line); background: var(--panel2); color: var(--text);
+    padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  button:hover { border-color: var(--blue); color: var(--blue); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  button.primary { background: #0369a1; border-color: #0ea5e9; color: #fff; }
+  button.danger { background: #7f1d1d; border-color: #ef4444; color: #fff; }
+  button.warn { background: #78350f; border-color: #f59e0b; color: #fff; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row > * { flex: 1; }
+  .clock {
+    font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums;
+    color: var(--blue);
+  }
+  .badge {
+    display: inline-block; padding: 2px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 600;
+  }
+  .badge.idle { background: #334155; color: #cbd5e1; }
+  .badge.ringing { background: #78350f; color: var(--amber); }
+  .badge.in-call { background: #064e3b; color: var(--green); }
+  .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 8px; margin: 4px 0; }
+  .kv .k { color: var(--muted); }
+  .kv .v { font-variant-numeric: tabular-nums; word-break: break-all; }
+  .bar {
+    height: 10px; background: var(--bg); border-radius: 999px;
+    overflow: hidden; margin: 8px 0;
+  }
+  .bar > div { height: 100%; background: linear-gradient(90deg, #0ea5e9, #4ade80); transition: width .2s; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  .dir { font-weight: 700; white-space: nowrap; }
+  .dir.ext->peer { color: var(--blue); }
+  .dir.peer->ext { color: var(--green); }
+  .dir.engine, .dir.peer->peer, .dir.ext->ext { color: var(--purple); }
+  details.raw summary { cursor: pointer; color: var(--muted); }
+  pre.raw {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+    padding: 8px; max-width: 640px; overflow: auto; font-size: 11px;
+    white-space: pre-wrap; word-break: break-all; margin: 4px 0 0;
+  }
+  .logwrap { max-height: 62vh; overflow: auto; }
+  .pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .ok { color: var(--green); } .warn2 { color: var(--amber); } .err { color: var(--red); }
+  .flash {
+    position: fixed; top: 12px; right: 12px; z-index: 99;
+    background: #7f1d1d; border: 1px solid #ef4444; color: #fff;
+    padding: 10px 14px; border-radius: 8px; display: none; max-width: 360px;
+  }
+  .small { font-size: 12px; color: var(--muted); }
+  .toggle { display: flex; align-items: center; gap: 8px; }
+  .toggle input { width: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SIP 会话计时器演练</h1>
+  <span class="sub">值班分机 1000 ⇄ 对端 2000 · 两个本地 UDP 端点实发信令 · Session-Expires 固定 90s · 过半（45s）re-INVITE</span>
+</header>
+
+<div class="layout">
+  <div>
+    <div class="panel">
+      <h2>演练时钟</h2>
+      <div class="clock" id="clock">0 s</div>
+      <div class="small">时钟仅由手动推进驱动，不随真实时间流逝</div>
+      <label>推进秒数</label>
+      <div class="row">
+        <input type="number" id="advSec" value="45" min="1" step="1">
+        <button class="primary" id="btnAdv">推进</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button data-sec="1">+1s</button>
+        <button data-sec="5">+5s</button>
+        <button data-sec="45">+45s</button>
+        <button data-sec="90">+90s</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>拨号</h2>
+      <label>对端 SIP URI（留空用内置对端 2000）</label>
+      <input type="text" id="target" placeholder="sip:2000@127.0.0.1:5061">
+      <div class="row" style="margin-top:8px">
+        <button class="primary" id="btnDial">拨号（INVITE）</button>
+        <button class="danger" id="btnReset">重置演练</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>对端刷新答复控制</h2>
+      <div class="toggle">
+        <input type="checkbox" id="holdChk">
+        <label for="holdChk" style="margin:0">暂扣对端的刷新 200 OK（初始 INVITE 应答不受影响）</label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="warn" id="btnRelease">放行暂扣答复 <span class="pill" id="parkedN">0</span></button>
+        <button id="btnResend">重发上一条答复</button>
+      </div>
+      <div class="small" style="margin-top:8px">
+        重发 = 对端把同一条 200 OK 再发一遍；重复答复不会延长会话。
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>分机状态</h2>
+      <div class="kv">
+        <span class="k">分机状态</span><span class="v"><span class="badge idle" id="extState">idle</span></span>
+        <span class="k">Session-Expires</span><span class="v">90 秒（固定）</span>
+        <span class="k">刷新间隔</span><span class="v">45 秒（每轮过半）</span>
+        <span class="k">暂扣答复</span><span class="v" id="holdState">关</span>
+      </div>
+      <div id="callBox" style="margin-top:10px"></div>
+      <div id="endedBox"></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <h2>实收信令与事件（最新在上，点击条目展开原始 SIP 文本）</h2>
+      <div class="logwrap">
+        <table>
+          <thead><tr><th style="width:70px">虚拟t</th><th style="width:110px">方向</th><th>说明</th></tr></thead>
+          <tbody id="logBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="flash" id="flash"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastLogSeq = 0;
+
+function flash(msg) {
+  const el = $("flash");
+  el.textContent = msg;
+  el.style.display = "block";
+  setTimeout(() => (el.style.display = "none"), 3500);
+}
+
+async function api(path, body) {
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? "{}" : JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      flash(data.detail || ("请求失败 " + res.status));
+      return null;
+    }
+    render(data);
+    return data;
+  } catch (e) {
+    flash("网络错误：" + e.message);
+    return null;
+  }
+}
+
+function fmt(t) { return (Math.round(t * 10) / 10) + "s"; }
+function esc(s) {
+  return String(s).replace(/[&<>]/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+}
+
+function renderCall(call) {
+  if (!call) {
+    return '<div class="small">无通话</div>';
+  }
+  if (call.state === "ended") {
+    return `<div class="small err">通话 ${esc(call.call_id.slice(0, 24))}… 已结束（${esc(call.end_reason)}）</div>`;
+  }
+  const pct = Math.max(0, Math.min(100, (call.remaining / 90) * 100));
+  const rows = call.refreshes.map((r) => {
+    const cls = r.answered ? "ok" : "warn2";
+    const st = r.answered ? "已答复(已重置计时)" : "等待 200 OK";
+    return `<tr><td>CSeq ${r.cseq}</td><td>发出 t=${fmt(r.sent_at)}</td><td class="${cls}">${st}</td></tr>`;
+  }).join("");
+  return `
+    <div class="kv">
+      <span class="k">Call-ID</span><span class="v">${esc(call.call_id)}</span>
+      <span class="k">建立时刻</span><span class="v">t=${fmt(call.started_at)}</span>
+      <span class="k">下次刷新</span><span class="v">t=${fmt(call.next_refresh_at)}</span>
+      <span class="k">到期时刻</span><span class="v err">t=${fmt(call.deadline)}</span>
+      <span class="k">剩余时长</span><span class="v ok">${fmt(call.remaining)}</span>
+    </div>
+    <div class="bar"><div style="width:${pct}%"></div></div>
+    <table><thead><tr><th>刷新</th><th>发出</th><th>状态</th></tr></thead><tbody>${rows || "<tr><td colspan=3 class=small>尚无刷新</td></tr>"}</tbody></table>
+  `;
+}
+
+function render(s) {
+  $("clock").textContent = fmt(s.clock);
+  const badge = $("extState");
+  badge.textContent = s.ext_state;
+  badge.className = "badge " + s.ext_state;
+  $("holdState").textContent = s.hold_peer_answers ? "开（刷新答复将被暂扣）" : "关";
+  $("holdChk").checked = s.hold_peer_answers;
+  $("parkedN").textContent = s.parked_count;
+  $("callBox").innerHTML = renderCall(s.call);
+  $("endedBox").innerHTML = (s.ended_calls || []).map((c) =>
+    `<div class="small err" style="margin-top:6px">已结束通话 ${esc(c.call_id.slice(0, 18))}…（${esc(c.end_reason)}，t=${fmt(c.ended_at)}）</div>`
+  ).join("");
+
+  const tb = $("logBody");
+  // 全量重绘（演练日志上限 500 条，开销可接受）
+  tb.innerHTML = s.logs.map((e) => `
+    <tr>
+      <td>${fmt(e.t)}</td>
+      <td class="dir ${esc(e.direction)}">${esc(e.direction)}</td>
+      <td>
+        <div>${esc(e.summary)}</div>
+        ${e.raw ? `<details class="raw"><summary>原始信令</summary><pre class="raw">${esc(e.raw)}</pre></details>` : ""}
+      </td>
+    </tr>`).join("");
+}
+
+$("btnDial").onclick = () => api("/api/dial", { target: $("target").value });
+$("btnAdv").onclick = () =>
+  api("/api/advance", { seconds: parseFloat($("advSec").value) || 1 });
+document.querySelectorAll("button[data-sec]").forEach((b) =>
+  (b.onclick = () => api("/api/advance", { seconds: parseFloat(b.dataset.sec) })));
+$("holdChk").onchange = (e) => api("/api/hold", { hold: e.target.checked });
+$("btnRelease").onclick = () => api("/api/release-parked");
+$("btnResend").onclick = () => api("/api/resend");
+$("btnReset").onclick = () => api("/api/reset");
+
+// 轻量轮询，保证多标签/手动操作后状态同步
+setInterval(async () => {
+  try {
+    const res = await fetch("/api/state");
+    render(await res.json());
+  } catch (_) { /* 忽略轮询错误 */ }
+}, 2000);
+
+(async () => {
+  const res = await fetch("/api/state");
+  render(await res.json());
+})();
+</script>
+</body>
+</html>

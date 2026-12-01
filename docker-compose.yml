@@ -1,0 +1,13 @@
+services:
+  sip-drill:
+    build: .
+    image: sip-session-timer-drill:latest
+    container_name: sip-session-timer-drill
+    ports:
+      # 演练网页与控制 API
+      - "8000:8000/tcp"
+      # 两个本地 SIP/UDP 端点（容器内经 127.0.0.1 互发真实数据报，
+      # 映射到宿主机仅为便于用抓包/外部工具观察）
+      - "5060:5060/udp"
+      - "5061:5061/udp"
+    restart: unless-stopped

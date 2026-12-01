@@ -1,0 +1,8 @@
+.venv
+.venv-tmp-setup
+__pycache__
+*.pyc
+.git
+.pytest_cache
+tests
+README.md
